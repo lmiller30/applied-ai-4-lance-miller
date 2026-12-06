@@ -55,3 +55,9 @@ class LanceMillerAgent(Agent):
 def get_agent():
     """Factory used by the Unit 6 tournament loader."""
     return LanceMillerAgent()
+
+if __name__ == "__main__":
+    exported_agent = get_agent()
+    print(f"Loaded: {exported_agent.name}")
+    print(f"Student: {exported_agent.student_name}")
+    print(f"Gene count: {len(exported_agent.genes)}")
