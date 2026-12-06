@@ -1,0 +1,25 @@
+FINAL RECOMMENDATION — WALMART FULFILLMENT OPTIMIZATION
+
+DEFAULT DECISION
+Use the balanced DecisionAgent policy as the default for this educational prototype. It selects a feasible operating configuration using equal-weight normalized scores for fulfillment cost and on-time delivery. The notebook computes the selected candidate and its metrics from the synthetic dataset when executed; this file does not invent a numerical winner.
+
+BUSINESS RATIONALE
+Walmart's omnichannel retail model can fulfill orders through stores and e-commerce fulfillment centers, supported by distribution-center replenishment. Cost, speed, product availability, and regional service all matter. A cost-only policy may sacrifice service; a service-only policy may add unnecessary expense. The Pareto frontier exposes non-dominated trade-offs.
+
+POLICIES
+- objective1: minimize cost among feasible alternatives.
+- objective2: maximize on-time delivery among feasible alternatives.
+- balanced: maximize equal-weight normalized cost/service score.
+- equity: maximize minimum regional on-time, then overall on-time, then cost.
+
+CONSTRAINTS
+Combined store/FC capacity must cover demand; DC replenishment capacity must cover at least 95% of demand; inventory fill rate must be at least 92%; cost must remain within budget; overall on-time must be at least 90%; minimum regional on-time must be at least 82%. These are project assumptions, not Walmart policies.
+
+SCENARIOS
+The notebook tests normal demand, a 15% demand surge, and a 12% reduction in store/FC capacity. It also tests a 93% on-time target with a 5% budget increase. If no candidate satisfies all constraints, the model reports no feasible option rather than relaxing requirements.
+
+LIMITATIONS
+The dataset is synthetic and does not represent Walmart internal data, actual facilities, costs, inventory, routes, associates, or delivery performance. This aggregate prototype does not replace production network-flow, routing, workforce, or inventory optimization. Real use requires authorized data, validated assumptions, historical backtesting, and operations review.
+
+BOTTOM LINE
+Use balanced optimization as the default planning lens, retain cost-first/service-first/equity-first options for explicit trade-offs, and use stress scenarios to identify capacity gaps before operational decisions.
