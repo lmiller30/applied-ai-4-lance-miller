@@ -114,27 +114,134 @@ class SkeletonOptimizationAgent(BaselineAgent):
     
     def _get_naive_layout_action(self, current_timestep) -> list:
         """
-        WEEK 1 STEP 1: Layout optimization - students should improve this!
-        
-        Current problems:
-        - Random swaps with no strategic purpose
-        - Ignores item co-occurrence patterns
-        - No consideration of delivery distances
-        - Wastes manager time on pointless moves
+        Greedy warehouse layout optimization.
+
+        The objective is to reduce frequency-weighted walking distance to the
+        nearest truck bay while also bringing frequently co-ordered items
+        closer together. Only valid storage-to-storage swaps are considered.
         """
-        
-        # TODO WEEK 1 STEP 1: Students should implement intelligent layout optimization
-        # Current approach: Occasionally make random swaps
-        
-        if current_timestep % 100 == 0 and np.random.random() < 0.2:  # Random timing
-            # Pick two random positions to swap
-            grid_size = self.env.grid_width * self.env.grid_height
-            pos1 = np.random.randint(0, grid_size)
-            pos2 = np.random.randint(0, grid_size)
-            return [pos1, pos2]
-        
-        return [0, 0]  # No swap
-    
+        grid = self.env.warehouse_grid
+
+        # Layout changes consume manager time, so avoid proposing swaps unless
+        # an idle manager is available and the order queue is not overloaded.
+        if current_timestep < 100 or current_timestep % 100 != 0:
+            return [0, 0]
+        manager = self.env._get_manager() if hasattr(self.env, "_get_manager") else None
+        if manager is None or getattr(getattr(manager, "state", None), "name", "") != "IDLE":
+            return [0, 0]
+        if len(getattr(self.env.order_queue, "orders", [])) > 12:
+            return [0, 0]
+
+        frequencies = np.asarray(grid.item_access_frequency, dtype=float)
+        active = frequencies[frequencies > 0]
+        if active.size == 0:
+            return [0, 0]
+
+        # The top quartile are the hot items. Do not waste moves on items that
+        # have not yet accumulated meaningful access history.
+        hot_cutoff = float(np.percentile(active, 75))
+        hot_items = set(np.flatnonzero(frequencies >= hot_cutoff).tolist())
+        if not hot_items:
+            return [0, 0]
+
+        delivery_positions = list(getattr(grid, "truck_bay_positions", []))
+        if not delivery_positions:
+            delivery_positions = [getattr(grid, "packing_station", (grid.width - 1, grid.height // 2))]
+
+        storage_mask = np.asarray(grid.cell_types) == 1
+        item_grid = np.asarray(grid.item_grid)
+        storage_positions = [
+            (x, y) for y in range(grid.height) for x in range(grid.width)
+            if storage_mask[y, x]
+        ]
+        if len(storage_positions) < 2:
+            return [0, 0]
+
+        # Cache current locations for the co-occurrence objective.
+        item_locations = {}
+        for y in range(grid.height):
+            for x in range(grid.width):
+                item = int(item_grid[y, x])
+                if item >= 0:
+                    item_locations.setdefault(item, []).append((x, y))
+
+        def delivery_distance(pos):
+            return min(grid.manhattan_distance(pos, bay) for bay in delivery_positions)
+
+        best_gain = 0.5
+        best_swap = None
+
+        # Consider moving a hot item toward the truck bay by swapping it with
+        # a colder item or an empty storage cell. Score each swap by its
+        # frequency-weighted delivery-distance gain plus co-order clustering.
+        for source in storage_positions:
+            sx, sy = source
+            item_a = int(item_grid[sy, sx])
+            if item_a not in hot_items:
+                continue
+
+            source_delivery = delivery_distance(source)
+            if source_delivery <= 3:
+                continue
+
+            for target in storage_positions:
+                if target == source:
+                    continue
+                tx, ty = target
+                item_b = int(item_grid[ty, tx])
+                if item_b == item_a:
+                    continue
+
+                # Prefer empty or less frequently accessed destination items.
+                freq_a = float(frequencies[item_a])
+                freq_b = float(frequencies[item_b]) if 0 <= item_b < len(frequencies) else 0.0
+                if item_b >= 0 and freq_b > freq_a:
+                    continue
+
+                target_delivery = delivery_distance(target)
+                if target_delivery >= source_delivery:
+                    continue
+
+                gain = freq_a * (source_delivery - target_delivery)
+                if item_b >= 0:
+                    gain += freq_b * (target_delivery - source_delivery)
+
+                # Account for pairwise order affinity. A swap is valuable when
+                # it reduces the distance between an item and its frequent
+                # co-order partners.
+                for other_item, locations in item_locations.items():
+                    if other_item in (item_a, item_b) or not locations:
+                        continue
+                    affinity_a = float(grid.item_cooccurrence[item_a, other_item])
+                    if affinity_a:
+                        partner_distance = min(
+                            grid.manhattan_distance(source, p) for p in locations
+                        )
+                        new_partner_distance = min(
+                            grid.manhattan_distance(target, p) for p in locations
+                        )
+                        gain += 0.25 * affinity_a * (partner_distance - new_partner_distance)
+
+                    if item_b >= 0 and item_b < grid.num_item_types:
+                        affinity_b = float(grid.item_cooccurrence[item_b, other_item])
+                        if affinity_b:
+                            old_distance = min(
+                                grid.manhattan_distance(target, p) for p in locations
+                            )
+                            new_distance = min(
+                                grid.manhattan_distance(source, p) for p in locations
+                            )
+                            gain += 0.25 * affinity_b * (old_distance - new_distance)
+
+                if gain > best_gain:
+                    best_gain = gain
+                    best_swap = [
+                        sy * grid.width + sx,
+                        ty * grid.width + tx
+                    ]
+
+        return best_swap if best_swap is not None else [0, 0]
+
     def _get_naive_order_assignments(self, queue_info, employee_info) -> list:
         """
         WEEK 2 STEP 2: Order assignment - students should improve this!
