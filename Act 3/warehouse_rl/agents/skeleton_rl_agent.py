@@ -39,6 +39,8 @@ class SkeletonOptimizationAgent(BaselineAgent):
         # Students can add their own state tracking here
         self.performance_metrics = []
         self.decision_history = []
+        self.action_history = []
+        self.reward_history = []
         
         # Students can add algorithm parameters here
         # Example: Hungarian algorithm matrices, greedy search parameters, etc.
