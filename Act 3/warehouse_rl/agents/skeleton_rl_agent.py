@@ -50,12 +50,15 @@ class SkeletonOptimizationAgent(BaselineAgent):
         
         # Students can implement adaptive parameters that change based on performance
         self.adaptive_optimization_enabled = False
+        self._last_staffing_decision = -100
+        self._queue_history = []
         
     def reset(self):
         """Reset agent state - students should expand this"""
         self.action_history = []
         self.reward_history = []
-        # TODO: Reset any neural network states, replay buffers, etc.
+        self._last_staffing_decision = -100
+        self._queue_history = []
     
     def get_action(self, observation: Dict) -> Dict:
         """
@@ -70,9 +73,9 @@ class SkeletonOptimizationAgent(BaselineAgent):
         employee_info = observation['employees']
         
         action = {
-            'staffing_action': self._get_naive_staffing_action(financial_state, employee_info),
+            'staffing_action': self._get_optimized_staffing_action(financial_state, employee_info, queue_info, current_timestep),
             'layout_swap': self._get_naive_layout_action(current_timestep),
-            'order_assignments': self._get_naive_order_assignments(queue_info, employee_info)
+            'order_assignments': self._get_optimized_order_assignments(queue_info, employee_info)
         }
         
         # TODO: Students should implement proper action recording for optimization
@@ -80,38 +83,57 @@ class SkeletonOptimizationAgent(BaselineAgent):
         
         return action
     
-    def _get_naive_staffing_action(self, financial_state, employee_info) -> int:
+    def _get_optimized_staffing_action(self, financial_state, employee_info, queue_info, current_timestep) -> int:
         """
-        WEEK 2 STEP 1: Staffing decisions - students should improve this!
-        
-        Current problems:
-        - Ignores queue length and workload
-        - Random decisions regardless of profit
-        - No consideration of employee efficiency
+        Demand- and cost-aware staffing policy.
+
+        Hire a manager once so layout relocations are possible, then add
+        inexpensive workers only when the pending workload exceeds available
+        capacity. Reduce idle labor gradually when demand stays low.
         """
-        
-        # TODO WEEK 2 STEP 1: Students should implement intelligent staffing logic
-        # Current approach: Make random decisions based on "vibes"
-        
-        current_profit = financial_state[0]
-        num_employees = np.sum(employee_info[:, 0] > 0)  # Count active employees
-        
-        # Terrible logic: Random decisions with slight bias
-        # BUT: Hire managers more frequently so layout optimization can work
-        has_manager = np.any(employee_info[:, 5] == 1)  # Check if we have a manager
-        
-        if np.random.random() < 0.3:  # 30% chance to hire
-            if num_employees < 20:  # Don't go completely overboard
-                return 1  # Hire worker
-        elif np.random.random() < 0.1:  # 10% chance to fire
-            if num_employees > 1:  # Don't fire everyone
-                return 2  # Fire worker
-        elif np.random.random() < 0.2:  # 20% chance to hire manager (increased from 5%)
-            if not has_manager or num_employees > 10:  # Hire manager if we don't have one, or if we have lots of workers
-                return 3  # Hire manager
-        
-        return 0  # No action
-    
+        if current_timestep - self._last_staffing_decision < 25:
+            return 0
+
+        employees = list(getattr(self.env, "employees", []))
+        workers = [e for e in employees if not getattr(e, "is_manager", False)]
+        managers = [e for e in employees if getattr(e, "is_manager", False)]
+        idle_workers = [
+            e for e in workers
+            if getattr(getattr(e, "state", None), "name", "") == "IDLE"
+        ]
+        queue_length = len(getattr(self.env.order_queue, "orders", []))
+        pending_rows = np.asarray(queue_info)
+        visible_pending = int(np.sum(pending_rows[:, 0] > 0)) if pending_rows.ndim == 2 else queue_length
+        demand = max(queue_length, visible_pending)
+        profit = float(financial_state[0])
+        current_time = int(current_timestep)
+
+        # One manager unlocks layout optimization; do not hire additional
+        # managers because they add cost without increasing picking capacity.
+        if not managers and current_time < 150:
+            self._last_staffing_decision = current_time
+            return 3
+
+        # Keep a small core team and scale only when there is sustained demand.
+        target_workers = min(8, max(2, int(np.ceil(demand / 2.5))))
+        if demand >= max(4, len(workers) * 2) and len(workers) < target_workers:
+            self._last_staffing_decision = current_time
+            return 1  # low-wage worker
+
+        # Release one idle worker only when demand is low and the operation
+        # has enough remaining workers to handle a modest queue.
+        if demand <= max(1, len(workers) // 3) and len(idle_workers) >= 2 and len(workers) > 2:
+            self._last_staffing_decision = current_time
+            return 2
+
+        # If costs are outrunning revenue, avoid expansion and trim only excess
+        # idle capacity. Never fire the manager through this policy.
+        if profit < -250 and len(idle_workers) >= 3 and len(workers) > 3:
+            self._last_staffing_decision = current_time
+            return 2
+
+        return 0
+
     def _get_naive_layout_action(self, current_timestep) -> list:
         """
         Greedy warehouse layout optimization.
@@ -242,52 +264,85 @@ class SkeletonOptimizationAgent(BaselineAgent):
 
         return best_swap if best_swap is not None else [0, 0]
 
-    def _get_naive_order_assignments(self, queue_info, employee_info) -> list:
+    def _get_optimized_order_assignments(self, queue_info, employee_info) -> list:
         """
-        WEEK 2 STEP 2: Order assignment - students should improve this!
-        
-        Current problems:
-        - Ignores employee locations
-        - No consideration of order priority/value
-        - Random assignments regardless of efficiency
-        - Doesn't check if employees are actually available
+        Greedy distance-aware order assignment.
+
+        Rank pending orders by value and urgency, then assign each to the
+        closest available non-manager worker based on the nearest location of
+        any item in that order. Each worker and order is assigned at most once.
         """
-        
-        # TODO WEEK 2 STEP 2: Students should implement intelligent order assignment
-        # Current approach: Random assignments
-        
-        assignments = [0] * 20  # No assignments by default
-        
-        # Count how many employees we have (very naive)
-        num_employees = int(np.sum(employee_info[:, 0] > 0))
-        
-        # Randomly assign first few orders to first few employees
-        if num_employees > 0:
-            for i in range(min(3, num_employees)):  # Only assign 3 orders max
-                if np.random.random() < 0.6:  # 60% chance to assign
-                    assignments[i] = (i % num_employees) + 1  # Random employee
-        
+        assignments = [0] * 20
+        orders = [
+            order for order in getattr(self.env.order_queue, "orders", [])
+            if getattr(order, "status", "pending") == "pending"
+        ]
+        employees = list(getattr(self.env, "employees", []))
+        available = [
+            (idx, emp) for idx, emp in enumerate(employees)
+            if not getattr(emp, "is_manager", False)
+            and getattr(getattr(emp, "state", None), "name", "") == "IDLE"
+            and getattr(emp, "current_order_id", None) is None
+        ]
+        if not orders or not available:
+            return assignments
+
+        now = int(getattr(self.env, "current_timestep", 0))
+        grid = self.env.warehouse_grid
+
+        def order_priority(order):
+            value = float(getattr(order, "value", 0.0))
+            arrival = int(getattr(order, "arrival_time", now))
+            age = max(0, now - arrival)
+            # Value is rewarded, while age gives approaching-deadline orders
+            # a modest priority boost without starving smaller orders.
+            return value + 0.35 * age
+
+        ranked_orders = sorted(orders, key=order_priority, reverse=True)
+        used_employees = set()
+
+        # The action list maps to the order's position in the environment's
+        # active queue, so preserve the original queue index.
+        queue_all = list(getattr(self.env.order_queue, "orders", []))
+        for order in ranked_orders:
+            if not available:
+                break
+            try:
+                order_idx = queue_all.index(order)
+            except ValueError:
+                continue
+            if order_idx >= len(assignments):
+                continue
+
+            item_types = list(getattr(order, "items", []))
+            best = None
+            for employee_idx, employee in available:
+                if employee_idx in used_employees:
+                    continue
+                position = getattr(employee, "position", (0, 0))
+                distances = []
+                for item_type in item_types:
+                    locations = grid.find_item_locations(int(item_type))
+                    if locations:
+                        distances.append(min(grid.manhattan_distance(position, loc) for loc in locations))
+                distance = min(distances) if distances else grid.width + grid.height
+                # A slight workload tie-break favors workers with shorter
+                # paths to their next pickup and avoids arbitrary index bias.
+                score = distance + 0.05 * len(getattr(employee, "items_collected", []))
+                if best is None or score < best[0]:
+                    best = (score, employee_idx)
+
+            if best is not None:
+                employee_idx = best[1]
+                assignments[order_idx] = employee_idx + 1  # environment uses 1-based indexing
+                used_employees.add(employee_idx)
+
         return assignments
-    
+
     def record_reward(self, reward: float):
-        """
-        WEEK 3 STEP 1: Reward tracking and learning - students should expand this
-        
-        TODO WEEK 3 STEP 1: Students should implement:
-        - Proper reward tracking
-        - Performance analysis
-        - Adaptive parameter adjustment
-        - Multi-objective optimization
-        """
-        self.reward_history.append(reward)
-        
-        # Skeleton optimization - doesn't actually learn anything useful
-        if len(self.reward_history) > 10:
-            # "Update" weights randomly (this doesn't actually improve performance)
-            if reward > 0:
-                self.staffing_weights += np.random.randn(4) * 0.01
-                self.layout_weights += np.random.randn(3) * 0.01
-    
+        """Track rewards without introducing random parameter changes."""
+        self.reward_history.append(float(reward))
+
     def should_update_policy(self) -> bool:
         """
         WEEK 3 STEP 2: Policy updates and adaptation - students should improve this
