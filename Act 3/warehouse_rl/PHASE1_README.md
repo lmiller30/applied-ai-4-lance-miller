@@ -38,3 +38,7 @@ Open `optimization_engine.ipynb` in Jupyter and run all cells for the full writt
 
 ## Reproducibility and limitations
 The CSV is fixed and version-controlled, so the analysis is repeatable. The model is an illustrative synthetic prototype; it does not represent measured performance at a named company. Simplified assumptions omit employee skill variation, fatigue, congestion, demand seasonality, and many operating costs.
+
+## Visualization preview
+
+[Open the three-panel Pareto tradeoff visualization](images/pareto_tradeoff_preview.svg).
